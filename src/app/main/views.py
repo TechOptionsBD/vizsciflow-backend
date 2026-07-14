@@ -483,7 +483,29 @@ def inject_debug():
 @main.route('/', methods = ['GET', 'POST'])
 #@login_required
 def index():
-    return render_template('biowl.html', username= current_user.username if current_user.is_authenticated else "")
+    # The workflow UI is served by the vizsciflow-frontend service. This route is
+    # kept so that url_for('main.index') resolves (auth/profile pages and login
+    # redirects target '/', which the frontend owns); the backend itself no longer
+    # renders the application shell.
+    return jsonify(service='vizsciflow-backend',
+                   ui='served by vizsciflow-frontend'), 200
+
+@main.route('/api/whoami', methods=['GET'])
+def whoami():
+    """Session-authenticated identity endpoint.
+
+    Consumed by the vizsciflow-frontend service to resolve ``current_user`` for
+    template rendering without giving the frontend direct database access.
+    """
+    if not current_user.is_authenticated:
+        return jsonify(authenticated=False, user=None)
+    return jsonify(authenticated=True, user={
+        'id': current_user.id,
+        'username': current_user.username,
+        'email': current_user.email,
+        'confirmed': bool(getattr(current_user, 'confirmed', True)),
+        'permissions': current_user.role.permissions if getattr(current_user, 'role', None) else 0,
+    })
 
 def sizeof_fmt(num, suffix='B'):
     magnitude = int(math.floor(math.log(num, 1024)))

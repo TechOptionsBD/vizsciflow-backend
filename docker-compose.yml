@@ -5,9 +5,10 @@ x-common-vizsciflow:
   &default-common-vizsciflow
   build:
     context: .
-    dockerfile: Dockerfile 
+    dockerfile: Dockerfile
     args:
       - "UID=${UID}"
+  image: vizsciflow-backend:latest
   restart: on-failure
   env_file:
     - .env
@@ -22,17 +23,23 @@ x-common-vizsciflow:
     - FLASK_CONFIG=development
 
 services:
-  vizsciflowweb:
+  # ---------------------------------------------------------------------------
+  # Backend service: JSON/AJAX API, auth (+ auth/profile page render), DSL engine,
+  # DB access. The public entrypoint is the separate vizsciflow-frontend repo,
+  # which reaches this service at http://vizsciflow-backend:5000 over the shared
+  # vizsciflownetwork. Port 5001 is published for debugging only.
+  # ---------------------------------------------------------------------------
+  vizsciflow-backend:
     <<: *default-common-vizsciflow
     # command: sh -c "tail -F anything" # debug
     command: >
       sh -c "/home/venvs/.venv/bin/gunicorn -b :5000 --access-logfile - --error-logfile - manage:app"
     depends_on:
-      - vizsciflowdb      
+      - vizsciflowdb
     ports:
-      - 5000:5000
-    hostname: vizsciflowweb
-    container_name: vizsciflowweb
+      - 5001:5000
+    hostname: vizsciflow-backend
+    container_name: vizsciflow-backend
 
   vizsciflowcelery:
     <<: *default-common-vizsciflow
