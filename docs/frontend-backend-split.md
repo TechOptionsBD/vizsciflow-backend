@@ -37,12 +37,12 @@ the db/redis/celery and the network host). Both `.env` files must carry the
               ┌───────────────────────────┐
               │     vizsciflow-backend     │  (internal; :5001 published for debug)
               │  Flask · Gunicorn          │
-              │  API + auth service:        │
+              │  REST/JSON API only:        │
               │  • JSON/AJAX data endpoints │
-              │  • auth (session issue)     │
-              │  • auth/profile page render │
+              │  • /api/auth/*, /api/profile │
               │  • DSL engine, DB access    │
-              │  • does NOT serve app UI    │
+              │  • renders NO web HTML      │
+              │  • 401 (JSON) on unauth     │
               └───┬───────────┬───────────┘
                   │           │
           vizsciflowdb   vizsciflowredis ── vizsciflowcelery
@@ -50,20 +50,26 @@ the db/redis/celery and the network host). Both `.env` files must carry the
 
 ## How the boundary works
 
-* **The main UI is a thin shell.** `/` and `/biowl` render `biowl.html`, which
-  hydrates itself through same-origin AJAX. The frontend renders that shell and
-  serves `/static`; it needs no database access.
-* **Everything dynamic is proxied.** All ~100 JSON/AJAX endpoints, `/auth/*`, and
-  the secondary DB-backed pages (profile, followers, moderate, posts) are
-  reverse-proxied to `vizsciflow-backend`. Because the browser only ever talks to
-  the frontend origin and the JS uses relative paths, **no JavaScript or CORS
-  changes were needed**.
-* **Auth is shared, not rewritten.** Both services load the same `SECRET_KEY` from
-  `.env`, so the flask-login session cookie is valid on both. On login the
-  frontend proxies `/auth/login` to the backend, which authenticates and sets the
-  session cookie; the frontend relays it to the browser. The frontend resolves
-  `current_user` for template rendering by calling the backend's
-  session-authenticated `GET /api/whoami` (added in `app/main/views.py`).
+* **The frontend renders every page.** The workflow shell (`/`, `/biowl`), the
+  auth pages (`/auth/*`), the profile pages (`/user`, `/edit-profile`,
+  `/workflow`, `/followers`), the static pages (`/about`, `/contact`) and the
+  HTML error pages are all rendered by `vizsciflow-frontend`. The backend renders
+  **no web HTML** (`grep render_template` over the backend hits only email bodies).
+* **The backend is REST only.** All ~100 JSON/AJAX data endpoints, plus
+  `/api/auth/*` (verify, register, reset, change-password/email, confirm),
+  `/api/profile/*`, `/api/workflow/<id>` and `/api/whoami`. Unauthenticated
+  requests get a JSON **401**, never an HTML redirect.
+* **The frontend is the sole session authority.** It renders the auth forms with
+  its own Flask-WTF CSRF, calls the backend to verify/mutate accounts, then does
+  its own `login_user` / `logout_user`. Both services share `SECRET_KEY`, so the
+  backend reads the frontend-set `_user_id` from the session cookie to
+  authenticate data calls. The backend's `session_protection` is off (it only
+  ever sees the proxy, not the client), and the frontend proxy **strips
+  `Set-Cookie`** from backend responses so only the frontend writes the session.
+  `current_user` on the frontend is resolved via the backend's `/api/whoami`.
+* **Data/AJAX is still proxied** transparently — the browser talks only to the
+  frontend origin and the JS uses relative paths, so no JavaScript or CORS
+  changes were needed.
 
 ## Key files
 
@@ -100,23 +106,19 @@ reaches the backend directly and exists only for debugging.
 
 ## Known limitations / follow-ups
 
-1. **Secondary pages are still backend-rendered** (proxied), not re-implemented as
-   frontend-rendered-from-JSON. The primary workflow UI is fully frontend-owned;
-   the profile/social/moderate pages render on the backend and are relayed. Fully
-   migrating them would require JSON APIs for that data.
-2. **Backend is the API + auth service, not strictly zero-HTML.** It no longer
-   serves the workflow UI (`/` and `/biowl` return JSON; the shell is rendered by
-   the frontend), but it still renders the auth pages (`/auth/*`) and the DB-backed
-   profile/social pages, which the frontend proxies. Making the backend *strictly*
-   zero-HTML is all-or-nothing: because auth CSRF and the login session share one
-   cookie, moving login to the frontend forces moving the entire auth surface and
-   all social pages there, with the frontend as sole session authority. That was a
-   deliberate scope decision, not an oversight.
-3. **Lean frontend image.** The frontend currently reuses the heavy backend image.
-   A dedicated slim image (Flask + Bootstrap + login + requests + gunicorn) would
-   cut its size substantially.
+1. **Simplified profile/social pages.** The Flask-blog-tutorial scaffolding
+   (posts, comments, followers, moderate) that ships with the app is backed by
+   empty/vestigial data, and several of those routes were already dead (returned
+   empty JSON). When moving rendering to the frontend, the profile page was
+   simplified to the real, functional data (identity + edit-profile); the
+   vestigial posts/followers/comments widgets were dropped. `/followers` renders
+   an empty list.
+2. **CAS (usask SSO) is wired but untested in dev.** `/auth/login?ticket=...`
+   posts to the backend `/api/auth/cas`; there is no CAS server in dev to exercise
+   it end-to-end.
+3. **Password reset / change-email depend on SMTP.** The flows and REST endpoints
+   exist, but email delivery needs a real mail server (not configured in dev).
 4. **Proxy streaming.** `frontend_app._forward` buffers request/response bodies.
    For very large uploads/downloads, switch to streamed proxying.
-5. **Production deployment** belongs in a `vizsciflow-deployment` repo following the
-   shared deployment-toolkit pattern, with the frontend behind
-   `central-reverse-proxy` rather than publishing ports directly.
+5. **Production deployment** lives in the `vizsciflow-deployment` repo (shared
+   deployment-toolkit), with the frontend behind `central-reverse-proxy`.

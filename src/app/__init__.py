@@ -27,8 +27,15 @@ pagedown = PageDown()
 celery = Celery(__name__)
 
 login_manager = LoginManager()
-login_manager.session_protection = 'strong'
-login_manager.login_view = 'auth.login'
+# API-only service: it sits behind vizsciflow-frontend and authenticates data
+# requests by reading the shared session cookie (_user_id) that the frontend
+# sets on login. Session protection keys off the client identity (IP/UA), which
+# is always the frontend proxy here, so it cannot be used — the frontend is the
+# sole session authority and enforces protection.
+login_manager.session_protection = None
+# API-only: unauthenticated requests get a 401 (see userloader.unauthorized),
+# not a redirect to an HTML login page.
+login_manager.login_view = None
 
 def create_app(config_name):
     app = Flask(__name__)
