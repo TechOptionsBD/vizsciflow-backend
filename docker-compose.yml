@@ -17,6 +17,9 @@ x-common-vizsciflow:
     - ~/storage:/home/vizsciflow/storage
     - /var/run/docker.sock:/var/run/docker.sock
     - ./.venvs:/home/venvs/users:rw
+    # App config is read from this file via Flask's from_pyfile at runtime.
+    # Mounted (not baked into the image) so no secrets live in the image layers.
+    - ./.env:/home/vizsciflow/.env:ro
   networks:
     - vizsciflownetwork
   environment:

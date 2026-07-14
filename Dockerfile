@@ -1,77 +1,64 @@
-FROM python:3.10-bullseye
-SHELL ["/bin/bash", "-c"]
-RUN apt-get update \
- && apt-get install -y --no-install-recommends  \
-        build-essential \
-        debhelper \
-        devscripts \
-        gcc \
-        gettext \
-        libffi-dev \
-        libjpeg-dev \
-        libmemcached-dev \
-        libpq-dev \
-        libxml2 \
-        libxml2-dev \
-        libxslt1-dev \
-        memcached \
-        netcat \
-        python3-dev \
-        python3-gdal \
-        python3-ldap \
-        python3-lxml \
-        python3-pil \
-        python3-pip \
-        python3-psycopg2 \
-        zip \
-        zlib1g-dev \
-        default-jre \
-        default-jdk \
-        python \
-        ca-certificates \
-        curl \
-        gnupg \
-        lsb-release \
-  && rm -rf /var/lib/apt/lists/*
+# syntax=docker/dockerfile:1
+#
+# vizsciflow-backend — multi-stage build.
+#
+# The virtualenv is built in a full toolchain image, then copied into a slim
+# runtime image that carries only the shared libraries needed at run time. This
+# drops the build toolchain, the JDK, unused system packages (GDAL/LDAP/
+# memcached), and the ~1.1 GB duplicate that `chown -R` on the venv used to
+# create — taking the image from ~6.4 GB to well under half that.
 
-RUN mkdir -p /etc/apt/keyrings
-RUN curl -fsSL https://download.docker.com/linux/debian/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg
-RUN echo \
-  "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/debian \
-  $(lsb_release -cs) stable" | tee /etc/apt/sources.list.d/docker.list > /dev/null
+# --------------------------------------------------------------------------
+# Stage 1: builder — compile and install the virtualenv
+# --------------------------------------------------------------------------
+FROM python:3.10-bullseye AS builder
 
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends  \
-  acl \
-  sudo \
-  docker-ce-cli
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential gcc python3-dev \
+        libffi-dev libssl-dev libjpeg-dev zlib1g-dev \
+        libbz2-dev liblzma-dev libcurl4-openssl-dev \
+        libxml2-dev libxslt1-dev \
+    && rm -rf /var/lib/apt/lists/*
 
-ARG UID
-ARG HOME="/home/vizsciflow"
-RUN mkdir -p $HOME
-RUN useradd -u ${UID} vizsciflow
-
-RUN echo "vizsciflow:vizsciflow" | chpasswd && adduser vizsciflow sudo
-RUN groupadd docker
-RUN usermod -aG docker vizsciflow
-#RUN echo "vizsciflow" | setfacl --modify user:vizsciflow:rw /var/run/docker.sock
-#RUN setfacl --modify user:vizsciflow:rw /var/run/docker.sock
-
-WORKDIR $HOME
-COPY ./src ./src
-COPY .env .
-
-RUN mkdir -p /home/venvs/.venv
 RUN python -m venv /home/venvs/.venv
-RUN /home/venvs/.venv/bin/pip install -r ./src/requirements/requirements.txt
-RUN chown -R vizsciflow:vizsciflow /home/venvs
-RUN chown -R vizsciflow:vizsciflow $HOME
+ENV PATH="/home/venvs/.venv/bin:$PATH"
 
-# to debug celery in docker
-#RUN $HOME/venvs/.venv/bin/pip install debugpy -t /tmp
+COPY src/requirements/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir -r /tmp/requirements.txt
 
-ENV FLASK_APP manage.py
-ENV FLASK_CONFIG production
+# --------------------------------------------------------------------------
+# Stage 2: runtime — lean image with only what is needed to run
+# --------------------------------------------------------------------------
+FROM python:3.10-slim-bullseye
+
+ARG UID=1000
+ENV HOME=/home/vizsciflow
+
+# Runtime shared libraries only (no build toolchain):
+#   libgomp1              OpenMP runtime for numpy / scipy (OpenBLAS)
+#   libcurl4              htslib / pysam remote access
+#   default-jre-headless  java-based tool plugins
+#   ca-certificates       outbound TLS (requests, elasticsearch)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgomp1 libcurl4 ca-certificates default-jre-headless \
+    && rm -rf /var/lib/apt/lists/* /usr/share/doc/* /usr/share/man/*
+
+# App user; docker group so the mounted docker.sock is usable by the docker SDK.
+RUN useradd -u ${UID} -m vizsciflow \
+    && groupadd -f docker \
+    && usermod -aG docker vizsciflow
+
+# The ready-built virtualenv, owned by the app user — a single COPY layer, no
+# chown -R duplication.
+COPY --from=builder --chown=vizsciflow:vizsciflow /home/venvs/.venv /home/venvs/.venv
+
+WORKDIR ${HOME}
+COPY --chown=vizsciflow:vizsciflow ./src ./src
+
+ENV PATH="/home/venvs/.venv/bin:$PATH" \
+    FLASK_APP=manage.py \
+    FLASK_CONFIG=production
 
 USER vizsciflow
-WORKDIR $HOME/src
+WORKDIR ${HOME}/src

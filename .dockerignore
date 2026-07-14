@@ -1,4 +1,26 @@
+# VCS / editor
 .git
 .gitconfig
+.gitignore
+.vscode
+.settings
+
+# Secrets — never bake into the image (provided at runtime via compose env_file)
+.env
+
+# Runtime / local state (not needed in the image)
+.venvs
+storage
 .storage/users
 .storage/temp
+logs
+
+# Docs and helper scripts
+docs
+*.md
+Vagrantfile
+vizsciflow.sql
+
+# Python caches
+**/__pycache__
+**/*.pyc
